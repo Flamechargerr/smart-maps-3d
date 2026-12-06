@@ -10,15 +10,22 @@ import MapComponent, { type MapHandle, type MapStyle } from './components/map/Ma
 import SearchPanel from './components/panels/SearchPanel';
 import DirectionsPanel from './components/panels/DirectionsPanel';
 import LayerSelector from './components/map/LayerSelector';
-import PlaceCard from './components/panels/PlaceCard';
+import PlaceCard, { type PlaceInfo } from './components/panels/PlaceCard';
 import DeckOverlay, { type DeckLayerMode } from './components/map/DeckOverlay';
 
-interface PlaceInfo {
-  name: string;
-  address: string;
-  lat: number;
-  lng: number;
-  type?: string;
+const savedPlacesKey = 'smart-maps.saved-places';
+
+function readSavedPlaces(): PlaceInfo[] {
+  try {
+    const data: unknown = JSON.parse(localStorage.getItem(savedPlacesKey) ?? '[]');
+    return Array.isArray(data) ? data.filter(place =>
+      place && typeof place.name === 'string' && typeof place.address === 'string' &&
+      Number.isFinite(place.lat) && Number.isFinite(place.lng) &&
+      (place.type === undefined || typeof place.type === 'string')
+    ) : [];
+  } catch {
+    return [];
+  }
 }
 
 interface SearchResult {
@@ -44,8 +51,23 @@ const EXPLORE_CHIPS = [
 
 export default function App() {
   const mapRef = useRef<MapHandle>(null);
-  const [mode, setMode] = useState<'explore' | 'search' | 'directions'>('explore');
+  const [mode, setMode] = useState<'explore' | 'search' | 'directions' | 'saved'>('explore');
   const [selectedPlace, setSelectedPlace] = useState<PlaceInfo | null>(null);
+  const [savedPlaces, setSavedPlaces] = useState(readSavedPlaces);
+  const [saveMessage, setSaveMessage] = useState('');
+  const isSelected = (place: PlaceInfo) => place.lat === selectedPlace?.lat && place.lng === selectedPlace.lng;
+  function toggleSave() {
+    if (!selectedPlace) return;
+    const next = savedPlaces.some(isSelected)
+      ? savedPlaces.filter(place => !isSelected(place)) : [...savedPlaces, selectedPlace];
+    setSavedPlaces(next);
+    try {
+      localStorage.setItem(savedPlacesKey, JSON.stringify(next));
+      setSaveMessage('');
+    } catch {
+      setSaveMessage('Saved changes will last for this session only.');
+    }
+  }
   const [activeChip, setActiveChip] = useState<string | null>(null);
   const [showIntro, setShowIntro] = useState(true);
   const [deckMode, setDeckMode] = useState<DeckLayerMode>(null);
@@ -69,7 +91,7 @@ export default function App() {
     mapRef.current?.clearMarkers();
     mapRef.current?.clearRoute();
     mapRef.current?.flyTo({ center: [lng, lat], zoom: 17, pitch: 55, bearing: -20 });
-    setTimeout(() => mapRef.current?.addMarker(lng, lat, '#ea4335', true), 1200);
+    mapRef.current?.addMarker(lng, lat, '#ea4335', true);
     setSelectedPlace({
       name: result.display_name.split(',')[0],
       address: result.display_name,
@@ -81,7 +103,7 @@ export default function App() {
 
   // Map click → reverse geocode
   const handleMapClick = useCallback(async (lngLat: { lng: number; lat: number }) => {
-    if (mode === 'directions') return;
+    if (mode === 'directions' || mode === 'saved') return;
     mapRef.current?.stopOrbit();
     try {
       const res = await fetch(
@@ -128,34 +150,26 @@ export default function App() {
     } catch (e) { console.error('Explore error:', e); }
   }, [activeChip]);
 
-  // Route events
-  const handleRoute = useCallback(() => { setSelectedPlace(null); }, []);
+  const clearRoute = useCallback(() => {
+    mapRef.current?.clearRoute();
+    mapRef.current?.clearMarkers();
+  }, []);
 
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail;
-      const coords: number[][] = detail.coords;
-      const origin: [number, number] | undefined = detail.origin;
-      const dest: [number, number] | undefined = detail.dest;
-
-      mapRef.current?.clearMarkers();
-      mapRef.current?.drawRoute(coords as [number, number][]);
-
-      // Add origin (blue) and destination (red) markers
-      if (origin) mapRef.current?.addMarker(origin[0], origin[1], '#4285F4', true);
-      if (dest) mapRef.current?.addMarker(dest[0], dest[1], '#ea4335', true);
-
-      if (coords.length > 0) {
-        const lngs = coords.map((c: number[]) => c[0]);
-        const lats = coords.map((c: number[]) => c[1]);
-        mapRef.current?.getMap()?.fitBounds(
-          [[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]],
-          { padding: { top: 80, bottom: 120, left: 80, right: 80 }, pitch: 52, bearing: -20, duration: 1200 }
-        );
-      }
-    };
-    window.addEventListener('drawRoute', handler);
-    return () => window.removeEventListener('drawRoute', handler);
+  const handleRoute = useCallback((origin: [number, number], dest: [number, number], coords: [number, number][]) => {
+    const handle = mapRef.current;
+    if (!handle || !coords.length) return;
+    setSelectedPlace(null);
+    handle.clearMarkers();
+    handle.drawRoute(coords);
+    handle.addMarker(...origin, '#4285F4', true);
+    handle.addMarker(...dest, '#ea4335', true);
+    const bounds = coords.reduce<[[number, number], [number, number]]>(([sw, ne], [lng, lat]) => [
+      [Math.min(sw[0], lng), Math.min(sw[1], lat)],
+      [Math.max(ne[0], lng), Math.max(ne[1], lat)]
+    ], [coords[0], coords[0]]);
+    handle.getMap()?.fitBounds(bounds, {
+      padding: { top: 80, bottom: 120, left: 80, right: 80 }, pitch: 52, bearing: -20, duration: 1200
+    });
   }, []);
 
   const handleStyleChange = useCallback((style: MapStyle) => {
@@ -205,11 +219,11 @@ export default function App() {
       </AnimatePresence>
 
       {/* ═══ UI OVERLAY ═══ */}
-      <div className="ui-overlay">
+      {mapInstance && <div className="ui-overlay">
         {/* Top bar */}
         <div className="top-section">
           <AnimatePresence mode="wait">
-            {mode !== 'directions' && (
+            {mode !== 'directions' && mode !== 'saved' && (
               <motion.div className="top-panel" key="search-bar"
                 initial={{ y: -20, opacity: 0 }}
                 animate={{ y: 0, opacity: 1 }}
@@ -232,17 +246,35 @@ export default function App() {
               </motion.div>
             )}
 
+            {mode === 'saved' && (
+              <section className="saved-panel glass-panel" key="saved">
+                <h2>Saved places</h2>
+                {saveMessage && <p role="status">{saveMessage}</p>}
+                {savedPlaces.length === 0 && <p>Open a place and tap Save to keep it here.</p>}
+                {savedPlaces.map(place => (
+                  <button key={place.lat + ',' + place.lng} className="search-result-item"
+                    onClick={() => handleSearchResult({
+                      display_name: place.address, lat: String(place.lat), lon: String(place.lng), type: place.type
+                    })}>{place.name}</button>
+                ))}
+              </section>
+            )}
+
             {mode === 'directions' && (
               <DirectionsPanel
                 key="directions"
-                onClose={() => { setMode('explore'); mapRef.current?.clearRoute(); mapRef.current?.clearMarkers(); }}
+                onClose={() => { setSelectedPlace(null); setMode('explore'); mapRef.current?.clearRoute(); mapRef.current?.clearMarkers(); }}
+                initialDestination={selectedPlace ? {
+                  display_name: selectedPlace.address, lat: String(selectedPlace.lat), lon: String(selectedPlace.lng)
+                } : null}
                 onRoute={handleRoute}
+                onClearRoute={clearRoute}
               />
             )}
           </AnimatePresence>
 
           {/* Explore chips */}
-          {mode !== 'directions' && (
+          {mode !== 'directions' && mode !== 'saved' && (
             <motion.div
               className="explore-chips"
               initial={{ opacity: 0, y: -10 }}
@@ -283,7 +315,7 @@ export default function App() {
         >
           <Clock size={14} />
           <span>{currentTime}</span>
-          <span className="weather-temp">31°C</span>
+
         </motion.div>
 
         {/* ═══ 3D VISUALIZATION CONTROLS ═══ */}
@@ -329,12 +361,14 @@ export default function App() {
 
         {/* Place card */}
         <AnimatePresence>
-          {selectedPlace && mode !== 'directions' && (
+          {selectedPlace && mode !== 'directions' && mode !== 'saved' && (
             <PlaceCard
               key="place"
               place={selectedPlace}
+              saved={savedPlaces.some(isSelected)}
+              onToggleSave={toggleSave}
               onClose={() => { setSelectedPlace(null); mapRef.current?.clearMarkers(); }}
-              onDirections={() => { setSelectedPlace(null); setMode('directions'); }}
+              onDirections={() => { mapRef.current?.stopOrbit(); setMode('directions'); }}
             />
           )}
         </AnimatePresence>
@@ -358,6 +392,10 @@ export default function App() {
               onClick={() => {
                 if (item.id === 'explore') { setMode('explore'); setDeckMode(null); mapRef.current?.clearRoute(); mapRef.current?.clearMarkers(); setSelectedPlace(null); }
                 else if (item.id === 'directions') { setMode('directions'); setDeckMode(null); mapRef.current?.stopOrbit(); }
+                else if (item.id === 'saved') {
+                  setMode('saved'); setSelectedPlace(null); setDeckMode(null);
+                  mapRef.current?.stopOrbit(); mapRef.current?.clearRoute(); mapRef.current?.clearMarkers();
+                }
                 else if (item.id === 'visualize') {
                   setMode('explore');
                   setDeckMode('all');
@@ -371,7 +409,7 @@ export default function App() {
             </button>
           ))}
         </motion.nav>
-      </div>
+      </div>}
     </div>
   );
 }

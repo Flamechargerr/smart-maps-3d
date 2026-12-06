@@ -258,6 +258,7 @@ export default function DeckOverlay({ map, mode }: Props) {
 
     return () => {
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      overlayRef.current = null;
       try {
         map.removeControl(overlay as unknown as maplibregl.IControl);
       } catch (error) {
@@ -289,7 +290,7 @@ export default function DeckOverlay({ map, mode }: Props) {
     return () => {
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
     };
-  }, [mode, updateLayers]);
+  }, [map, mode, updateLayers]);
 
   return null; // This component controls the map overlay imperatively
 }
