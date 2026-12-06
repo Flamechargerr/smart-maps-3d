@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { X, Navigation, Share2, MapPin, Heart } from 'lucide-react';
 
@@ -18,6 +19,19 @@ interface Props {
 }
 
 export default function PlaceCard({ place, onClose, onDirections, saved, onToggleSave }: Props) {
+  const [shareStatus, setShareStatus] = useState('');
+  async function sharePlace() {
+    const url = `https://www.openstreetmap.org/?mlat=${place.lat}&mlon=${place.lng}#map=17/${place.lat}/${place.lng}`;
+    try {
+      if (navigator.share) await navigator.share({ title: place.name, url });
+      else {
+        await navigator.clipboard.writeText(url);
+        setShareStatus('Map link copied');
+      }
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) setShareStatus('Sharing is unavailable in this browser.');
+    }
+  }
   return (
     <motion.div
       className="place-card glass-panel"
@@ -66,7 +80,7 @@ export default function PlaceCard({ place, onClose, onDirections, saved, onToggl
         </button>
         <motion.button
           className="place-action-btn"
-          onClick={() => navigator.clipboard?.writeText(`${place.lat}, ${place.lng}`)}
+          onClick={sharePlace}
           whileHover={{ scale: 1.04 }}
           whileTap={{ scale: 0.96 }}
         >
@@ -74,6 +88,7 @@ export default function PlaceCard({ place, onClose, onDirections, saved, onToggl
           <span>Share</span>
         </motion.button>
       </div>
+      {shareStatus && <small role="status">{shareStatus}</small>}
     </motion.div>
   );
 }

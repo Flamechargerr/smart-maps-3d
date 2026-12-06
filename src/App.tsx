@@ -1,9 +1,9 @@
-import { useRef, useState, useCallback, useEffect } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, useCallback } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import type maplibregl from 'maplibre-gl';
+import maplibregl from 'maplibre-gl';
 import {
   Navigation as NavIcon, Compass, Coffee, Fuel, Building2,
-  Hotel, ShoppingBag, Landmark, Heart, Clock, Box, Hexagon, Zap, Sparkles
+  Hotel, ShoppingBag, Landmark, Heart, Box, Hexagon, Zap, Sparkles
 } from 'lucide-react';
 import './styles/index.css';
 import MapComponent, { type MapHandle, type MapStyle } from './components/map/MapComponent';
@@ -11,7 +11,9 @@ import SearchPanel from './components/panels/SearchPanel';
 import DirectionsPanel from './components/panels/DirectionsPanel';
 import LayerSelector from './components/map/LayerSelector';
 import PlaceCard, { type PlaceInfo } from './components/panels/PlaceCard';
-import DeckOverlay, { type DeckLayerMode } from './components/map/DeckOverlay';
+import type { DeckLayerMode } from './components/map/DeckOverlay';
+
+const DeckOverlay = lazy(() => import('./components/map/DeckOverlay'));
 
 const savedPlacesKey = 'smart-maps.saved-places';
 
@@ -35,23 +37,18 @@ interface SearchResult {
   type?: string;
 }
 
-interface ExploreResult {
-  lat: string;
-  lon: string;
-}
-
 const EXPLORE_CHIPS = [
-  { id: 'restaurants', label: 'Restaurants', icon: Coffee, color: '#ea4335' },
-  { id: 'hotels', label: 'Hotels', icon: Hotel, color: '#4285f4' },
-  { id: 'gas', label: 'Petrol', icon: Fuel, color: '#fbbc04' },
-  { id: 'atm', label: 'ATMs', icon: Building2, color: '#34a853' },
-  { id: 'shopping', label: 'Shopping', icon: ShoppingBag, color: '#ea4335' },
-  { id: 'attractions', label: 'Attractions', icon: Landmark, color: '#9c27b0' },
+  { id: 'restaurants', query: 'restaurant', label: 'Restaurants', icon: Coffee, color: '#ea4335' },
+  { id: 'hotels', query: 'hotel', label: 'Hotels', icon: Hotel, color: '#4285f4' },
+  { id: 'gas', query: 'fuel', label: 'Petrol', icon: Fuel, color: '#fbbc04' },
+  { id: 'atm', query: 'atm', label: 'ATMs', icon: Building2, color: '#34a853' },
+  { id: 'shopping', query: 'supermarket', label: 'Shopping', icon: ShoppingBag, color: '#ea4335' },
+  { id: 'attractions', query: 'attraction', label: 'Attractions', icon: Landmark, color: '#9c27b0' },
 ];
 
 export default function App() {
   const mapRef = useRef<MapHandle>(null);
-  const [mode, setMode] = useState<'explore' | 'search' | 'directions' | 'saved'>('explore');
+  const [mode, setMode] = useState<'explore' | 'search' | 'directions' | 'saved' | 'visualize'>('explore');
   const [selectedPlace, setSelectedPlace] = useState<PlaceInfo | null>(null);
   const [savedPlaces, setSavedPlaces] = useState(readSavedPlaces);
   const [saveMessage, setSaveMessage] = useState('');
@@ -69,25 +66,19 @@ export default function App() {
     }
   }
   const [activeChip, setActiveChip] = useState<string | null>(null);
-  const [showIntro, setShowIntro] = useState(true);
   const [deckMode, setDeckMode] = useState<DeckLayerMode>(null);
   const [mapInstance, setMapInstance] = useState<maplibregl.Map | null>(null);
-  const [currentTime] = useState(() => {
-    const d = new Date();
-    return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
-  });
-
-  // Hide intro after map loads
-  useEffect(() => {
-    const timer = setTimeout(() => setShowIntro(false), 3800);
-    return () => clearTimeout(timer);
-  }, []);
-
+  const lookupRequest = useRef<AbortController | null>(null);
+  const [nearbyStatus, setNearbyStatus] = useState('');
+  useEffect(() => () => lookupRequest.current?.abort(), [mode]);
   // Search result → fly + marker
   const handleSearchResult = useCallback((result: SearchResult) => {
+    lookupRequest.current?.abort();
+    setActiveChip(null);
+    setNearbyStatus('');
     const lat = parseFloat(result.lat);
     const lng = parseFloat(result.lon);
-    mapRef.current?.stopOrbit();
+    mapRef.current?.getMap()?.stop();
     mapRef.current?.clearMarkers();
     mapRef.current?.clearRoute();
     mapRef.current?.flyTo({ center: [lng, lat], zoom: 17, pitch: 55, bearing: -20 });
@@ -103,17 +94,23 @@ export default function App() {
 
   // Map click → reverse geocode
   const handleMapClick = useCallback(async (lngLat: { lng: number; lat: number }) => {
-    if (mode === 'directions' || mode === 'saved') return;
-    mapRef.current?.stopOrbit();
+    if (mode !== 'explore' && mode !== 'search') return;
+    lookupRequest.current?.abort();
+    const controller = new AbortController();
+    lookupRequest.current = controller;
+    setActiveChip(null);
+    setNearbyStatus('');
+    mapRef.current?.getMap()?.stop();
+    mapRef.current?.clearMarkers();
+    mapRef.current?.addMarker(lngLat.lng, lngLat.lat);
+    setSelectedPlace({ ...lngLat, name: 'Dropped pin', address: `${lngLat.lat.toFixed(5)}, ${lngLat.lng.toFixed(5)}` });
     try {
       const res = await fetch(
         `https://nominatim.openstreetmap.org/reverse?lat=${lngLat.lat}&lon=${lngLat.lng}&format=json&addressdetails=1`,
-        { headers: { 'Accept-Language': 'en' } }
+        { signal: controller.signal, headers: { 'Accept-Language': 'en' } }
       );
       const data = await res.json();
-      if (data?.display_name) {
-        mapRef.current?.clearMarkers();
-        mapRef.current?.addMarker(lngLat.lng, lngLat.lat, '#ea4335', true);
+      if (!controller.signal.aborted && data?.display_name) {
         setSelectedPlace({
           name: data.display_name.split(',')[0],
           address: data.display_name,
@@ -121,38 +118,97 @@ export default function App() {
           type: data.type?.replace(/_/g, ' ')
         });
       }
-    } catch (e) { console.error('Reverse geocode:', e); }
+    } catch (e) { if (!controller.signal.aborted) console.error('Reverse geocode:', e); }
   }, [mode]);
 
   // Explore chip → search nearby POIs
   const handleExploreChip = useCallback(async (chipId: string) => {
+    lookupRequest.current?.abort();
+    setNearbyStatus('');
+    setSelectedPlace(null);
     if (activeChip === chipId) { setActiveChip(null); mapRef.current?.clearMarkers(); return; }
+    const chip = EXPLORE_CHIPS.find(item => item.id === chipId);
+    if (!chip) return;
+    const controller = new AbortController();
+    lookupRequest.current = controller;
     setActiveChip(chipId);
-    mapRef.current?.stopOrbit();
+    mapRef.current?.getMap()?.stop();
     mapRef.current?.clearMarkers();
     
     const map = mapRef.current?.getMap();
     if (!map) return;
     const center = map.getCenter();
+    setNearbyStatus('Searching nearby…');
 
     try {
       const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(chipId)}&format=json&limit=8&viewbox=${center.lng-0.05},${center.lat+0.05},${center.lng+0.05},${center.lat-0.05}&bounded=1`,
-        { headers: { 'Accept-Language': 'en' } }
+        `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(chip.query)}&format=json&limit=8&viewbox=${center.lng-0.05},${center.lat+0.05},${center.lng+0.05},${center.lat-0.05}&bounded=1`,
+        { signal: controller.signal, headers: { 'Accept-Language': 'en' } }
       );
-      const data: ExploreResult[] = await res.json();
-      const chip = EXPLORE_CHIPS.find(c => c.id === chipId);
-      data.forEach((r, i) => {
-        setTimeout(() => {
-          mapRef.current?.addMarker(parseFloat(r.lon), parseFloat(r.lat), chip?.color || '#4285f4', false);
-        }, i * 120); // Staggered drop animation
-      });
-    } catch (e) { console.error('Explore error:', e); }
-  }, [activeChip]);
+      if (!res.ok) throw new Error();
+      const data: SearchResult[] = await res.json();
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(data)) throw new Error();
+      setNearbyStatus(data.length ? `${data.length} nearby · Select a pin for details` : 'No matches in this area.');
+      for (const result of data) {
+        const marker = mapRef.current?.addMarker(Number(result.lon), Number(result.lat), chip.color, false);
+        if (!marker) continue;
+        const element = marker.getElement();
+        element.setAttribute('role', 'button');
+        element.setAttribute('aria-label', result.display_name);
+        element.tabIndex = 0;
+        element.addEventListener('click', event => {
+          event.stopPropagation();
+          handleSearchResult(result);
+        });
+        element.addEventListener('keydown', event => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            element.click();
+          }
+        });
+      }
+    } catch {
+      if (!controller.signal.aborted) setNearbyStatus('Nearby search is unavailable. Please try again.');
+    }
+  }, [activeChip, handleSearchResult]);
+
+  const turnMarker = useRef<maplibregl.Marker | null>(null);
+  useEffect(() => () => { turnMarker.current?.remove(); }, [mode]);
+  function routePadding() {
+    const height = window.innerHeight;
+    return window.innerWidth <= 700
+      ? { left: 28, right: 28, top: 30, bottom: Math.min(Math.round(height * 0.44) + 84, height - 95) }
+      : { left: 446, right: 66, top: 46, bottom: 90 };
+  }
+  function previewTurn(center: [number, number], bearing: number, index: number) {
+    const map = mapRef.current?.getMap();
+    if (!map) return;
+    turnMarker.current?.remove();
+    const el = document.createElement('div');
+    el.className = 'turn-marker';
+    el.textContent = String(index + 1);
+    turnMarker.current = new maplibregl.Marker({ element: el }).setLngLat(center).addTo(map);
+    const pad = routePadding();
+    map.flyTo({ center, zoom: 17, pitch: 50, bearing, duration: 700,
+      offset: [(pad.left - pad.right) / 2, (pad.top - pad.bottom) / 2] });
+  }
 
   const clearRoute = useCallback(() => {
+    turnMarker.current?.remove();
     mapRef.current?.clearRoute();
     mapRef.current?.clearMarkers();
+  }, []);
+
+  const showOverview = useCallback((coords: [number, number][]) => {
+    turnMarker.current?.remove();
+    const bounds = coords.reduce<[[number, number], [number, number]]>(([sw, ne], [lng, lat]) => [
+      [Math.min(sw[0], lng), Math.min(sw[1], lat)],
+      [Math.max(ne[0], lng), Math.max(ne[1], lat)]
+    ], [coords[0], coords[0]]);
+    mapRef.current?.getMap()?.fitBounds(bounds, {
+      padding: routePadding(), pitch: 0, bearing: 0, duration: 650, maxZoom: 17
+    });
   }, []);
 
   const handleRoute = useCallback((origin: [number, number], dest: [number, number], coords: [number, number][]) => {
@@ -163,14 +219,8 @@ export default function App() {
     handle.drawRoute(coords);
     handle.addMarker(...origin, '#4285F4', true);
     handle.addMarker(...dest, '#ea4335', true);
-    const bounds = coords.reduce<[[number, number], [number, number]]>(([sw, ne], [lng, lat]) => [
-      [Math.min(sw[0], lng), Math.min(sw[1], lat)],
-      [Math.max(ne[0], lng), Math.max(ne[1], lat)]
-    ], [coords[0], coords[0]]);
-    handle.getMap()?.fitBounds(bounds, {
-      padding: { top: 80, bottom: 120, left: 80, right: 80 }, pitch: 52, bearing: -20, duration: 1200
-    });
-  }, []);
+    showOverview(coords);
+  }, [showOverview]);
 
   const handleStyleChange = useCallback((style: MapStyle) => {
     mapRef.current?.setStyle(style);
@@ -190,40 +240,15 @@ export default function App() {
           onMapLoad={handleMapLoad}
         />
         {/* GPU-powered 3D visualization overlay */}
-        <DeckOverlay map={mapInstance} mode={deckMode} />
+        {mode === 'visualize' && <Suspense fallback={null}><DeckOverlay map={mapInstance} mode={deckMode} /></Suspense>}
       </div>
-
-      {/* ═══ CINEMATIC INTRO OVERLAY ═══ */}
-      <AnimatePresence>
-        {showIntro && (
-          <motion.div
-            className="intro-overlay"
-            initial={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 1.2, ease: 'easeInOut' }}
-          >
-            <motion.div
-              className="intro-content"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.3, duration: 0.8 }}
-            >
-              <div className="intro-logo">
-                <Compass size={48} strokeWidth={1.5} />
-              </div>
-              <h1 className="intro-title">Smart Maps</h1>
-              <p className="intro-subtitle">Exploring Mumbai, India</p>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
 
       {/* ═══ UI OVERLAY ═══ */}
       {mapInstance && <div className="ui-overlay">
         {/* Top bar */}
         <div className="top-section">
           <AnimatePresence mode="wait">
-            {mode !== 'directions' && mode !== 'saved' && (
+            {(mode === 'explore' || mode === 'search') && (
               <motion.div className="top-panel" key="search-bar"
                 initial={{ y: -20, opacity: 0 }}
                 animate={{ y: 0, opacity: 1 }}
@@ -232,11 +257,11 @@ export default function App() {
               >
                 <SearchPanel
                   onSelectResult={handleSearchResult}
-                  onFocus={() => { setMode('search'); mapRef.current?.stopOrbit(); }}
+                  onFocus={() => { setMode('search'); mapRef.current?.getMap()?.stop(); }}
                 />
                 <motion.button
                   className="directions-fab"
-                  onClick={() => { setMode('directions'); mapRef.current?.stopOrbit(); }}
+                  onClick={() => { setMode('directions'); mapRef.current?.getMap()?.stop(); }}
                   title="Directions"
                   whileHover={{ scale: 1.08 }}
                   whileTap={{ scale: 0.92 }}
@@ -269,12 +294,16 @@ export default function App() {
                 } : null}
                 onRoute={handleRoute}
                 onClearRoute={clearRoute}
+                onPreviewTurn={previewTurn}
+                onOverview={showOverview}
               />
             )}
           </AnimatePresence>
 
+          {(mode === 'explore' || mode === 'search') && nearbyStatus && activeChip &&
+            <span className="nearby-status" role="status">{nearbyStatus}</span>}
           {/* Explore chips */}
-          {mode !== 'directions' && mode !== 'saved' && (
+          {(mode === 'explore' || mode === 'search') && (
             <motion.div
               className="explore-chips"
               initial={{ opacity: 0, y: -10 }}
@@ -306,49 +335,38 @@ export default function App() {
           <LayerSelector onStyleChange={handleStyleChange} />
         </div>
 
-        {/* Weather/time pill */}
-        <motion.div
-          className="time-pill glass-panel"
-          initial={{ opacity: 0, x: 20 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ delay: 4, type: 'spring' }}
-        >
-          <Clock size={14} />
-          <span>{currentTime}</span>
-
-        </motion.div>
-
         {/* ═══ 3D VISUALIZATION CONTROLS ═══ */}
         <AnimatePresence>
-          {mode === 'explore' && (
+          {mode === 'visualize' && (
             <motion.div
               className="viz-controls"
               initial={{ opacity: 0, x: 20 }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: 20 }}
-              transition={{ delay: 5, type: 'spring' }}
+              transition={{ type: 'spring' }}
             >
+              <span className="viz-btn glass-panel">Simulated Mumbai data</span>
               {[
                 { id: 'hexagon' as DeckLayerMode, label: 'Density', icon: Hexagon, desc: '3D Hexagons' },
                 { id: 'arcs' as DeckLayerMode, label: 'Connections', icon: Zap, desc: 'Arc Lines' },
-                { id: 'trips' as DeckLayerMode, label: 'Traffic', icon: Sparkles, desc: 'Animated' },
+                { id: 'trips' as DeckLayerMode, label: 'Simulated trips', icon: Sparkles, desc: 'Animated' },
                 { id: 'all' as DeckLayerMode, label: 'All Layers', icon: Box, desc: 'Everything' },
               ].map((viz, i) => (
                 <motion.button
                   key={viz.id}
                   className={`viz-btn glass-panel ${deckMode === viz.id ? 'active' : ''}`}
                   onClick={() => {
-                    mapRef.current?.stopOrbit();
+                    mapRef.current?.getMap()?.stop();
                     setDeckMode(deckMode === viz.id ? null : viz.id);
                     if (viz.id === 'hexagon' || viz.id === 'all') {
-                      mapRef.current?.flyTo({ pitch: 60, zoom: 13, bearing: 30 });
+                      mapRef.current?.flyTo({ center: [72.8347, 18.94], pitch: 60, zoom: 13, bearing: 30 });
                     }
                   }}
                   whileHover={{ scale: 1.08 }}
                   whileTap={{ scale: 0.92 }}
                   initial={{ opacity: 0, x: 20 }}
                   animate={{ opacity: 1, x: 0 }}
-                  transition={{ delay: 5 + i * 0.1 }}
+                  transition={{ delay: i * 0.04 }}
                   title={viz.desc}
                 >
                   <viz.icon size={18} />
@@ -361,14 +379,14 @@ export default function App() {
 
         {/* Place card */}
         <AnimatePresence>
-          {selectedPlace && mode !== 'directions' && mode !== 'saved' && (
+          {selectedPlace && (mode === 'explore' || mode === 'search') && (
             <PlaceCard
-              key="place"
+              key={selectedPlace.lat + ',' + selectedPlace.lng}
               place={selectedPlace}
               saved={savedPlaces.some(isSelected)}
               onToggleSave={toggleSave}
-              onClose={() => { setSelectedPlace(null); mapRef.current?.clearMarkers(); }}
-              onDirections={() => { mapRef.current?.stopOrbit(); setMode('directions'); }}
+              onClose={() => { lookupRequest.current?.abort(); setSelectedPlace(null); mapRef.current?.clearMarkers(); }}
+              onDirections={() => { mapRef.current?.getMap()?.stop(); setMode('directions'); }}
             />
           )}
         </AnimatePresence>
@@ -378,29 +396,34 @@ export default function App() {
           className="bottom-nav glass-panel"
           initial={{ y: 80 }}
           animate={{ y: 0 }}
-          transition={{ delay: 3.5, type: 'spring', bounce: 0.2 }}
+          transition={{ type: 'spring', bounce: 0.2 }}
         >
           {[
             { id: 'explore', label: 'Explore', icon: Compass },
             { id: 'directions', label: 'Go', icon: NavIcon },
-            { id: 'visualize', label: 'Visualize', icon: Box },
+            { id: 'visualize', label: '3D demo', icon: Box },
             { id: 'saved', label: 'Saved', icon: Heart },
           ].map(item => (
             <button
               key={item.id}
               className={`nav-item ${mode === item.id || (item.id === 'explore' && mode === 'search') ? 'active' : ''}`}
               onClick={() => {
+                lookupRequest.current?.abort();
+                setActiveChip(null);
+                setNearbyStatus('');
                 if (item.id === 'explore') { setMode('explore'); setDeckMode(null); mapRef.current?.clearRoute(); mapRef.current?.clearMarkers(); setSelectedPlace(null); }
-                else if (item.id === 'directions') { setMode('directions'); setDeckMode(null); mapRef.current?.stopOrbit(); }
+                else if (item.id === 'directions') { setMode('directions'); setDeckMode(null); mapRef.current?.getMap()?.stop(); }
                 else if (item.id === 'saved') {
                   setMode('saved'); setSelectedPlace(null); setDeckMode(null);
-                  mapRef.current?.stopOrbit(); mapRef.current?.clearRoute(); mapRef.current?.clearMarkers();
+                  mapRef.current?.getMap()?.stop(); mapRef.current?.clearRoute(); mapRef.current?.clearMarkers();
                 }
                 else if (item.id === 'visualize') {
-                  setMode('explore');
+                  setMode('visualize');
+                  clearRoute();
+                  setSelectedPlace(null);
                   setDeckMode('all');
-                  mapRef.current?.stopOrbit();
-                  mapRef.current?.flyTo({ pitch: 60, zoom: 13, bearing: 30 });
+                  mapRef.current?.getMap()?.stop();
+                  mapRef.current?.flyTo({ center: [72.8347, 18.94], pitch: 60, zoom: 13, bearing: 30 });
                 }
               }}
             >

@@ -1,15 +1,8 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Search, X, MapPin, Clock, ArrowLeft } from 'lucide-react';
+import { Search, X, Compass, ArrowLeft } from 'lucide-react';
 
-interface SearchResult {
-  place_id: number;
-  display_name: string;
-  lat: string;
-  lon: string;
-  type: string;
-  address?: Record<string, string>;
-}
+import { usePlaceLookup, type SearchResult } from './usePlaceLookup';
 
 interface Props {
   onSelectResult: (result: SearchResult) => void;
@@ -20,10 +13,9 @@ interface Props {
 
 export default function SearchPanel({ onSelectResult, onBack, showBack, onFocus }: Props) {
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [loading, setLoading] = useState(false);
+  const lookup = usePlaceLookup();
   const [focused, setFocused] = useState(false);
-  const [recentSearches] = useState([
+  const [suggestedPlaces] = useState([
     'Gateway of India, Mumbai',
     'Marine Drive',
     'Bandra-Worli Sea Link',
@@ -31,34 +23,11 @@ export default function SearchPanel({ onSelectResult, onBack, showBack, onFocus 
     'Haji Ali Dargah',
     'Elephanta Caves'
   ]);
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-
-  const searchNominatim = async (q: string) => {
-    if (q.length < 3) { setResults([]); return; }
-    setLoading(true);
-    try {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&addressdetails=1&limit=6&countrycodes=in`,
-        { headers: { 'Accept-Language': 'en' } }
-      );
-      setResults(await res.json());
-    } catch (e) {
-      console.error('Search error:', e);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => searchNominatim(query), 400);
-    return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
-  }, [query]);
 
   const handleSelect = (r: SearchResult) => {
     setQuery(r.display_name.split(',')[0]);
-    setResults([]);
+    lookup.clear();
     setFocused(false);
     onSelectResult(r);
   };
@@ -83,31 +52,31 @@ export default function SearchPanel({ onSelectResult, onBack, showBack, onFocus 
 
   return (
     <div className="search-panel">
-      <motion.div
+      <motion.form onSubmit={e => { e.preventDefault(); setFocused(true); void lookup.search(query); }}
         className={`search-bar glass-panel ${focused ? 'focused' : ''}`}
         layout
         transition={{ type: 'spring', bounce: 0.2, duration: 0.4 }}
       >
         {showBack ? (
-          <button className="icon-btn" onClick={onBack}><ArrowLeft size={20} /></button>
+          <button type="button" className="icon-btn" onClick={onBack}><ArrowLeft size={20} /></button>
         ) : (
-          <div className="search-icon-wrap">
+          <button className="search-icon-wrap" type="submit" aria-label="Search places">
             <Search size={18} className="search-icon" />
-          </div>
+          </button>
         )}
         <input
           ref={inputRef}
           type="text"
           className="search-input"
-          placeholder="Search Google Maps"
+          placeholder="Search places in India"
           value={query}
-          onChange={e => setQuery(e.target.value)}
+          onChange={e => { lookup.clear(); setQuery(e.target.value); }}
           onFocus={() => { setFocused(true); onFocus?.(); }}
         />
         {query && (
           <motion.button
-            className="icon-btn"
-            onClick={() => { setQuery(''); setResults([]); }}
+            type="button" className="icon-btn"
+            onClick={() => { setQuery(''); lookup.clear(); }}
             initial={{ scale: 0 }}
             animate={{ scale: 1 }}
             transition={{ type: 'spring', bounce: 0.5 }}
@@ -115,7 +84,7 @@ export default function SearchPanel({ onSelectResult, onBack, showBack, onFocus 
             <X size={18} />
           </motion.button>
         )}
-      </motion.div>
+      </motion.form>
 
       <AnimatePresence>
         {focused && (
@@ -127,14 +96,8 @@ export default function SearchPanel({ onSelectResult, onBack, showBack, onFocus 
             transition={{ duration: 0.25, ease: [0.2, 0, 0, 1] }}
             style={{ transformOrigin: 'top' }}
           >
-            {loading && (
-              <div className="search-loading">
-                <div className="search-spinner" />
-                <span>Searching...</span>
-              </div>
-            )}
-            
-            {!loading && results.length > 0 && results.map((r, i) => (
+            {lookup.status && <div className="no-results" role="status">{lookup.status}</div>}
+            {lookup.results.map((r, i) => (
               <motion.button
                 key={r.place_id}
                 className="search-result-item"
@@ -151,19 +114,19 @@ export default function SearchPanel({ onSelectResult, onBack, showBack, onFocus 
               </motion.button>
             ))}
 
-            {!loading && results.length === 0 && query.length < 3 && (
+            {query.length < 3 && (
               <div className="recent-searches">
-                <span className="recent-label">Recent searches</span>
-                {recentSearches.map((s, i) => (
+                <span className="recent-label">Suggested places</span>
+                {suggestedPlaces.map((s, i) => (
                   <motion.button
                     key={i}
                     className="search-result-item"
-                    onClick={() => setQuery(s.split(',')[0])}
+                    onClick={() => { setQuery(s); void lookup.search(s); }}
                     initial={{ opacity: 0, x: -8 }}
                     animate={{ opacity: 1, x: 0 }}
                     transition={{ delay: i * 0.04 }}
                   >
-                    <Clock size={16} className="result-icon muted" />
+                    <Compass size={16} className="result-icon muted" />
                     <div className="result-text">
                       <span className="result-name">{s}</span>
                     </div>
@@ -172,17 +135,11 @@ export default function SearchPanel({ onSelectResult, onBack, showBack, onFocus 
               </div>
             )}
 
-            {!loading && results.length === 0 && query.length >= 3 && (
-              <div className="no-results">
-                <MapPin size={32} className="no-results-icon" />
-                <span>No results found for "{query}"</span>
-              </div>
-            )}
           </motion.div>
         )}
       </AnimatePresence>
 
-      {focused && <div className="search-overlay" onClick={() => setFocused(false)} />}
+      {focused && <div className="search-overlay" onClick={() => { lookup.clear(); setFocused(false); }} />}
     </div>
   );
 }
