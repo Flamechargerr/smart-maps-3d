@@ -1,10 +1,12 @@
-import { useState } from 'react';
-import { motion } from 'framer-motion';
+import { useEffect, useRef, useState } from 'react';
+import { motion, useIsPresent } from 'framer-motion';
 import { Navigation, ArrowLeft, Car, Bike, Footprints, CornerDownRight } from 'lucide-react';
 
 interface Props {
+  initialDestination: GeoResult | null;
   onClose: () => void;
-  onRoute: (origin: [number, number], dest: [number, number], profile: string) => void;
+  onRoute: (origin: [number, number], dest: [number, number], coords: [number, number][]) => void;
+  onClearRoute: () => void;
 }
 
 interface GeoResult {
@@ -16,8 +18,10 @@ interface GeoResult {
 type RouteProfile = 'driving' | 'cycling' | 'walking';
 
 interface OsrmStep {
+  name?: string;
   maneuver?: {
-    instruction?: string;
+    type?: string;
+    modifier?: string;
   };
 }
 
@@ -25,7 +29,7 @@ interface OsrmRoute {
   distance: number;
   duration: number;
   geometry: {
-    coordinates: number[][];
+    coordinates: [number, number][];
   };
   legs: Array<{
     steps: OsrmStep[];
@@ -36,16 +40,29 @@ interface OsrmResponse {
   routes?: OsrmRoute[];
 }
 
-export default function DirectionsPanel({ onClose, onRoute }: Props) {
+export default function DirectionsPanel({ initialDestination, onClose, onRoute, onClearRoute }: Props) {
   const [origin, setOrigin] = useState('');
-  const [dest, setDest] = useState('');
+  const [dest, setDest] = useState(initialDestination?.display_name.split(',')[0] ?? '');
   const [profile, setProfile] = useState<RouteProfile>('driving');
   const [originResult, setOriginResult] = useState<GeoResult | null>(null);
-  const [destResult, setDestResult] = useState<GeoResult | null>(null);
+  const [destResult, setDestResult] = useState<GeoResult | null>(initialDestination);
   const [originResults, setOriginResults] = useState<GeoResult[]>([]);
   const [destResults, setDestResults] = useState<GeoResult[]>([]);
   const [routeInfo, setRouteInfo] = useState<{ distance: string; duration: string; steps: string[] } | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const [routeError, setRouteError] = useState('');
+  const request = useRef<AbortController | null>(null);
+  const present = useIsPresent();
+  useEffect(() => () => request.current?.abort(), [present]);
+
+  function resetRoute() {
+    request.current?.abort();
+    setLoading(false);
+    setRouteInfo(null);
+    setRouteError('');
+    onClearRoute();
+  }
 
   const geocode = async (q: string): Promise<GeoResult[]> => {
     if (q.length < 3) return [];
@@ -54,61 +71,49 @@ export default function DirectionsPanel({ onClose, onRoute }: Props) {
         `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=4&countrycodes=in`,
         { headers: { 'Accept-Language': 'en' } }
       );
-      return await res.json();
+      const data = res.ok ? await res.json() : [];
+      return Array.isArray(data) ? data : [];
     } catch { return []; }
   };
 
   const fetchRoute = async () => {
     if (!originResult || !destResult) return;
+    resetRoute();
+    const controller = new AbortController();
+    request.current = controller;
     setLoading(true);
     try {
-      const profileCandidates: Record<RouteProfile, string[]> = {
-        driving: ['driving', 'car'],
-        cycling: ['cycling', 'bike'],
-        walking: ['walking', 'foot'],
+      const endpoints: Record<RouteProfile, string> = {
+        driving: 'https://router.project-osrm.org/route/v1/driving',
+        cycling: 'https://routing.openstreetmap.de/routed-bike/route/v1/bike',
+        walking: 'https://routing.openstreetmap.de/routed-foot/route/v1/foot',
       };
-      let data: OsrmResponse | null = null;
-      for (const osrmProfile of profileCandidates[profile]) {
-        const url = `https://router.project-osrm.org/route/v1/${osrmProfile}/${originResult.lon},${originResult.lat};${destResult.lon},${destResult.lat}?overview=full&geometries=geojson&steps=true`;
-        const res = await fetch(url);
-        if (!res.ok) continue;
-        const candidate: OsrmResponse = await res.json();
-        if (candidate.routes?.length) {
-          data = candidate;
-          break;
-        }
+      const url = `${endpoints[profile]}/${originResult.lon},${originResult.lat};${destResult.lon},${destResult.lat}?overview=full&geometries=geojson&steps=true`;
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) throw new Error('Routing service unavailable');
+      const data: OsrmResponse = await res.json();
+      const route = data.routes?.[0];
+      if (!route?.geometry.coordinates.length) {
+        setRouteError('No route found for these places and travel mode.');
+        return;
       }
-      if (!data) return;
-      if (data.routes && data.routes.length > 0) {
-        const route = data.routes[0];
-        const km = (route.distance / 1000).toFixed(1);
-        const mins = Math.round(route.duration / 60);
-        const hrs = Math.floor(mins / 60);
-        const duration = hrs > 0 ? `${hrs} hr ${mins % 60} min` : `${mins} min`;
-        const steps = (route.legs[0]?.steps ?? [])
-          .filter((s): s is OsrmStep & { maneuver: { instruction: string } } => Boolean(s.maneuver?.instruction))
-          .map((s) => s.maneuver.instruction)
-          .slice(0, 8);
-        setRouteInfo({ distance: `${km} km`, duration, steps });
-        const coords = route.geometry.coordinates;
-        onRoute(
-          [parseFloat(originResult.lon), parseFloat(originResult.lat)],
-          [parseFloat(destResult.lon), parseFloat(destResult.lat)],
-          profile
-        );
-        // Use a custom event to pass route coords and endpoints to map
-        window.dispatchEvent(new CustomEvent('drawRoute', {
-          detail: {
-            coords,
-            origin: [parseFloat(originResult.lon), parseFloat(originResult.lat)],
-            dest: [parseFloat(destResult.lon), parseFloat(destResult.lat)]
-          }
-        }));
-      }
-    } catch (e) {
-      console.error('Routing error:', e);
+      const km = (route.distance / 1000).toFixed(1);
+      const mins = Math.round(route.duration / 60);
+      const hrs = Math.floor(mins / 60);
+      const duration = hrs > 0 ? `${hrs} hr ${mins % 60} min` : `${mins} min`;
+      const steps = (route.legs[0]?.steps ?? []).map(step =>
+        [step.maneuver?.type, step.maneuver?.modifier, step.name].filter(Boolean).join(' ')
+      );
+      setRouteInfo({ distance: `${km} km`, duration, steps });
+      onRoute(
+        [Number(originResult.lon), Number(originResult.lat)],
+        [Number(destResult.lon), Number(destResult.lat)],
+        route.geometry.coordinates
+      );
+    } catch {
+      if (!controller.signal.aborted) setRouteError('Could not get directions. Please try again.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
@@ -134,7 +139,7 @@ export default function DirectionsPanel({ onClose, onRoute }: Props) {
           <button
             key={p.id}
             className={`profile-btn ${profile === p.id ? 'active' : ''}`}
-            onClick={() => setProfile(p.id)}
+            onClick={() => { if (p.id !== profile) { resetRoute(); setProfile(p.id); } }}
           >
             <p.icon size={18} />
             <span>{p.label}</span>
@@ -150,6 +155,7 @@ export default function DirectionsPanel({ onClose, onRoute }: Props) {
               placeholder="Choose starting point"
               value={origin}
               onChange={async e => {
+                resetRoute();
                 setOrigin(e.target.value);
                 setOriginResult(null);
                 const r = await geocode(e.target.value);
@@ -174,6 +180,7 @@ export default function DirectionsPanel({ onClose, onRoute }: Props) {
               placeholder="Choose destination"
               value={dest}
               onChange={async e => {
+                resetRoute();
                 setDest(e.target.value);
                 setDestResult(null);
                 const r = await geocode(e.target.value);
@@ -202,6 +209,7 @@ export default function DirectionsPanel({ onClose, onRoute }: Props) {
         {loading ? 'Finding route...' : 'Get Directions'}
       </button>
 
+      {routeError && <p role="alert">{routeError}</p>}
       {routeInfo && (
         <motion.div
           className="route-info"

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, forwardRef, useImperativeHandle } from 'react';
+import { useEffect, useRef, useState, forwardRef, useImperativeHandle, useEffectEvent } from 'react';
 import maplibregl from 'maplibre-gl';
 import type { FillExtrusionLayerSpecification, StyleSpecification } from '@maplibre/maplibre-gl-style-spec';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -74,7 +74,8 @@ function addBuildingsLayer(map: maplibregl.Map) {
       (l) => l['source-layer'] === 'building' && (l.type === 'fill' || l.type === 'fill-extrusion' || l.type === 'line')
     );
 
-    const sourceName: string = existingBuildingLayer?.source ?? 'openmaptiles';
+    const sourceName = existingBuildingLayer?.source;
+    if (!sourceName) return;
 
     // Find the first symbol/label layer so we can insert buildings below labels
     const labelLayerId = typedLayers.find(
@@ -147,7 +148,10 @@ const MapComponent = forwardRef<MapHandle, Props>(({ onMapClick, onMapLoad }, re
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const initialLoadSettledRef = useRef(false);
+  const [loadError, setLoadError] = useState('');
+  const clicked = useEffectEvent((lngLat: { lng: number; lat: number }) => onMapClick?.(lngLat));
+  const ready = useEffectEvent(() => onMapLoad?.());
+  const introCancelled = useRef(false);
   const orbitRef = useRef<number | null>(null);
   const routeAnimRef = useRef<number | null>(null);
   const currentStyleRef = useRef<MapStyle>('default');
@@ -267,6 +271,7 @@ const MapComponent = forwardRef<MapHandle, Props>(({ onMapClick, onMapLoad }, re
       orbitRef.current = requestAnimationFrame(spin);
     },
     stopOrbit() {
+      introCancelled.current = true;
       if (orbitRef.current) {
         cancelAnimationFrame(orbitRef.current);
         orbitRef.current = null;
@@ -277,22 +282,25 @@ const MapComponent = forwardRef<MapHandle, Props>(({ onMapClick, onMapLoad }, re
   useEffect(() => {
     if (!containerRef.current) return;
 
-    const settleInitialLoad = () => {
-      if (initialLoadSettledRef.current) return;
-      initialLoadSettledRef.current = true;
-      setLoaded(true);
-      onMapLoad?.();
-    };
-
-    const map = new maplibregl.Map({
-      container: containerRef.current,
-      style: STYLES.default as string,
-      center: [72.8347, 18.9220],
-      zoom: 2.5,        // Start zoomed out (dramatic)
-      pitch: 0,
-      bearing: 0,
-      fadeDuration: 300
-    });
+    let map: maplibregl.Map;
+    try {
+      map = new maplibregl.Map({
+        container: containerRef.current,
+        style: STYLES.default as string,
+        center: [72.8347, 18.9220],
+        zoom: 2.5,
+        fadeDuration: 300
+      });
+    } catch {
+      setLoadError('The 3D map needs WebGL. Enable graphics acceleration in your browser and retry.');
+      return;
+    }
+    let initialLoadComplete = false;
+    let introTimer: number;
+    let orbitTimer: number;
+    const loadTimeout = window.setTimeout(() => {
+      setLoadError('The map is taking longer than expected. You can wait or retry.');
+    }, MAP_LOAD_TIMEOUT_MS);
 
     // Navigation
     map.addControl(new maplibregl.NavigationControl({
@@ -310,10 +318,15 @@ const MapComponent = forwardRef<MapHandle, Props>(({ onMapClick, onMapLoad }, re
     map.addControl(new maplibregl.ScaleControl({ maxWidth: 120 }), 'bottom-left');
 
     map.on('load', () => {
-      settleInitialLoad();
+      initialLoadComplete = true;
+      window.clearTimeout(loadTimeout);
+      setLoadError('');
+      setLoaded(true);
+      ready();
 
       // ═══ CINEMATIC INTRO: Orbit from space to Mumbai ═══
-      setTimeout(() => {
+      introTimer = window.setTimeout(() => {
+        if (introCancelled.current) return;
         map.flyTo({
           center: [72.8347, 18.9220],
           zoom: 16.5,
@@ -330,7 +343,8 @@ const MapComponent = forwardRef<MapHandle, Props>(({ onMapClick, onMapLoad }, re
       }, 400);
 
       // Start subtle orbit after intro completes
-      setTimeout(() => {
+      orbitTimer = window.setTimeout(() => {
+        if (introCancelled.current) return;
         let bearing = -30;
         const spin = () => {
           bearing += 0.08;
@@ -343,9 +357,10 @@ const MapComponent = forwardRef<MapHandle, Props>(({ onMapClick, onMapLoad }, re
     });
 
     map.on('error', (e) => {
-      if (initialLoadSettledRef.current) return;
-      console.warn('Map failed to load style, showing map UI fallback:', e.error);
-      settleInitialLoad();
+      if (!initialLoadComplete && !map.isStyleLoaded()) {
+        console.warn('Map load error:', e.error);
+        setLoadError('Unable to load map data. Check your connection and retry.');
+      }
     });
 
     // Re-add 3D buildings whenever the style is reloaded (initial load or setStyle)
@@ -361,11 +376,13 @@ const MapComponent = forwardRef<MapHandle, Props>(({ onMapClick, onMapLoad }, re
         cancelAnimationFrame(orbitRef.current);
         orbitRef.current = null;
       }
-      onMapClick?.({ lng: e.lngLat.lng, lat: e.lngLat.lat });
+      clicked({ lng: e.lngLat.lng, lat: e.lngLat.lat });
     });
 
     // Stop orbit on any user interaction
     const stopOrbitOnInteract = () => {
+      introCancelled.current = true;
+      map.stop();
       if (orbitRef.current) {
         cancelAnimationFrame(orbitRef.current);
         orbitRef.current = null;
@@ -374,20 +391,17 @@ const MapComponent = forwardRef<MapHandle, Props>(({ onMapClick, onMapLoad }, re
     map.on('mousedown', stopOrbitOnInteract);
     map.on('touchstart', stopOrbitOnInteract);
 
-    const loadTimeout = window.setTimeout(() => {
-      if (initialLoadSettledRef.current) return;
-      console.warn('Map load timed out, showing map UI fallback.');
-      settleInitialLoad();
-    }, MAP_LOAD_TIMEOUT_MS);
-
     mapRef.current = map;
     return () => {
       window.clearTimeout(loadTimeout);
       if (orbitRef.current) cancelAnimationFrame(orbitRef.current);
       if (routeAnimRef.current) cancelAnimationFrame(routeAnimRef.current);
+      window.clearTimeout(introTimer);
+      window.clearTimeout(orbitTimer);
+      mapRef.current = null;
       map.remove();
     };
-  }, [onMapClick, onMapLoad]);
+  }, []);
 
   return (
     <div className="map-wrapper">
@@ -401,7 +415,8 @@ const MapComponent = forwardRef<MapHandle, Props>(({ onMapClick, onMapLoad }, re
             <div className="globe-ring" />
             <div className="globe-ring delay" />
           </div>
-          <span className="loading-text">Exploring Earth...</span>
+          <span className="loading-text" role="status">{loadError || 'Exploring Earth...'}</span>
+          {loadError && <button onClick={() => window.location.reload()}>Retry map</button>}
         </div>
       )}
 

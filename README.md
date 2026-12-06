@@ -37,10 +37,10 @@
 ### 🎨 Apple-Level Design
 - Glassmorphic panels with `backdrop-filter` blur
 - Framer Motion spring physics on every interaction
-- Google Sans typography with tight tracking
+- System typography with tight tracking
 - Bottom navigation bar (Explore / Go / Visualize / Saved)
 - Explore chips (Restaurants, Hotels, Petrol, ATMs, Shopping, Attractions)
-- Place cards with ratings, open hours, phone, website
+- Place cards with addresses, coordinates, and locally saved favorites
 - Custom marker drop animation with pulse rings
 - Atmospheric vignette overlay
 - Cinematic loading screen with globe spinner
