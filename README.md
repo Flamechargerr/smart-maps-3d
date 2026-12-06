@@ -1,6 +1,6 @@
 # Smart Maps 3D
 
-> A revolutionary 3D mapping platform built with MapLibre GL JS, deck.gl GPU-powered visualization, and Apple-level UI design.
+> A Mumbai-centered map with place search, directions, saved places, and an optional 3D visualization demo.
 
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
 ![React](https://img.shields.io/badge/React-61DAFB?style=flat-square&logo=react&logoColor=black)
@@ -12,33 +12,34 @@
 
 ### 🌍 3D Map Engine
 - **OpenFreeMap Liberty** — free, realistic 3D buildings, no API key required
-- **Cinematic orbital intro** from space, zooming into Mumbai with custom easing
-- **Auto-orbit** around landmarks until user interacts
+- Opens directly on Mumbai with a pitched city view
 - **Satellite/Default** layer switching
 
-### 🧊 GPU-Powered 3D Visualization (deck.gl)
+### Optional 3D demo (deck.gl)
+
+The demo uses generated points and predefined trips and connections. It has no live traffic or population feed.
 - **HexagonLayer** — 3D hexagonal heatmap columns showing activity density
 - **ArcLayer** — curved light arcs connecting Mumbai's major landmarks
 - **TripsLayer** — animated vehicle trails flowing through city routes
 - **ScatterplotLayer** — scattered data particles with color/size encoding
-- All layers are GPU-accelerated for 60fps performance
 
 ### 🔍 Smart Search
 - Real-time geocoding via **Nominatim** (OpenStreetMap)
-- Debounced autocomplete with contextual emoji icons (🍽️ 🏨 🚉 🏛️)
+- Submit a place name to search with contextual emoji icons (🍽️ 🏨 🚉 🏛️)
 - Reverse geocoding on map click
 
 ### 🧭 Real Directions
 - Turn-by-turn routing via **OSRM** (Open Source Routing Machine)
 - Drive / Bike / Walk profiles
-- Animated route drawing with progressive reveal
-- Step-by-step navigation instructions
+- Route lines persist when switching map styles
+- Select a maneuver to inspect its numbered location and heading in 3D. Overview fits the route in the map area beside or above the directions panel.
+- Switch travel modes to recalculate with the same endpoints.
 
-### 🎨 Apple-Level Design
+### Interface
 - Glassmorphic panels with `backdrop-filter` blur
 - Framer Motion spring physics on every interaction
 - System typography with tight tracking
-- Bottom navigation bar (Explore / Go / Visualize / Saved)
+- Bottom navigation bar (Explore / Go / 3D demo / Saved)
 - Explore chips (Restaurants, Hotels, Petrol, ATMs, Shopping, Attractions)
 - Place cards with addresses, coordinates, and locally saved favorites
 - Custom marker drop animation with pulse rings
@@ -78,11 +79,11 @@ src/
 ├── main.tsx                      # Entry point
 ├── components/
 │   ├── map/
-│   │   ├── MapComponent.tsx      # MapLibre GL JS with cinematic intro & orbit
+│   │   ├── MapComponent.tsx      # MapLibre GL JS with a pitched city view
 │   │   ├── DeckOverlay.tsx       # deck.gl GPU 3D visualization layers
 │   │   └── LayerSelector.tsx     # Map style switcher
 │   └── panels/
-│       ├── SearchPanel.tsx       # Nominatim geocoding with autocomplete
+│       ├── SearchPanel.tsx       # Nominatim geocoding with explicit search
 │       ├── DirectionsPanel.tsx   # OSRM routing with turn-by-turn
 │       └── PlaceCard.tsx         # Place details bottom sheet
 └── styles/
@@ -108,7 +109,9 @@ src/
 
 #### Directions Panel
 
-![Smart Maps 3D directions panel](./docs/images/app-directions.png)
+![Live Mumbai walking route with the third maneuver selected in 3D](./docs/images/route-preview-mobile.png)
+
+Map data © OpenStreetMap contributors, rendered with OpenFreeMap.
 
 #### Layer Selector
 
